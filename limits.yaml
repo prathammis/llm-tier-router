@@ -1,0 +1,276 @@
+# ---------------------------------------------------------------------------
+# openllmrouter limits registry
+# ---------------------------------------------------------------------------
+# Every number here is a claim about a provider's published free tier, checked
+# against that provider's own docs on the date in `updated` below. If a provider
+# 429s you earlier than this file predicts, or lets you send more than it says,
+# that is a bug in THIS file: fix it and open a pull request.
+#
+# Fields
+#   default_limits  account-wide caps inherited by models that state no limits
+#   scope           "model"  quota tracked separately per model
+#                   "account" quota shared across the provider's models
+#   priority        higher is tried first inside a group
+#   confidence      high | medium | low
+#                   high   = the provider documents this exact number
+#                   medium = documented, but depends on your account's tier
+#                   low    = a deliberate guard; raise it if your dashboard
+#                            shows better numbers than this
+#   status          active | trial | no-longer-free
+#                   "no-longer-free" is skipped unless ALLOW_UNVERIFIED_PROVIDERS=true
+#   extra_headers   headers the provider expects beyond Authorization
+#
+# Limits we could not confirm are omitted rather than invented. A missing limit
+# means "the proxy will not pre-emptively stop here" — the provider's own 429
+# and Retry-After then take over.
+# ---------------------------------------------------------------------------
+version: 1
+updated: 2026-12-20
+
+groups:
+  small-fast:
+    description: >-
+      Cheap, quick chat and classification: extraction, routing, summarising a
+      paragraph, anything where latency beats depth.
+  large-reasoning:
+    description: >-
+      Stronger models for multi-step work: planning, code generation, math.
+      Slower and smaller quotas, but worth the wait.
+  long-context:
+    description: Models worth using when the prompt itself is the problem.
+  vision:
+    description: Image input, where the free tier allows it.
+
+providers:
+  # ------------------------------------------------------------------ Groq
+  # The workhorse: very fast, genuinely free. Limits are account-wide and
+  # depend on your usage tier, which the console shows and the docs do not.
+  # Check https://console.groq.com/settings/limits, then PR these numbers.
+  - id: groq
+    display: Groq
+    base_url: https://api.groq.com/openai/v1
+    style: openai
+    api_key_env: GROQ_API_KEY
+    docs: https://console.groq.com/docs/rate-limits
+    status: active
+    priority: 90
+    default_limits:
+      rpm: 8
+      tpm: 6000
+    header_limits:
+      requests: x-ratelimit-remaining-requests   # daily window
+      tokens: x-ratelimit-remaining-tokens        # per-minute window
+      retry_after: retry-after
+    models:
+      - id: llama-3.3-70b-versatile
+        groups: [large-reasoning, long-context]
+        scope: account
+        priority: 92
+        confidence: medium
+        notes: tier 1-2 accounts get 8 RPM on this one; higher tiers get 30
+      - id: gpt-oss-20b
+        groups: [small-fast]
+        scope: account
+        priority: 88
+        confidence: medium
+      - id: gpt-oss-120b
+        groups: [large-reasoning]
+        scope: account
+        priority: 84
+        confidence: medium
+    # Retired from the free tier on 2026-11-09, deliberately absent:
+    #   llama-3.1-8b-instant, llama-3.2-3b-preview, llama-3.2-11b-vision-preview,
+    #   llama-2-7b-chat, mixtral-8x7b-32768, gemma2-9b-it
+
+  # ------------------------------------------------------------- Google Gemini
+  # Google exposes an OpenAI-compatible surface at /v1beta/openai and the free
+  # tier works through it, so no translation is needed. The native
+  # generateContent path is still supported (style: gemini) for anyone who
+  # prefers it; see test/adapters.test.ts.
+  - id: google
+    display: Google Gemini (AI Studio)
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    style: openai
+    api_key_env: GEMINI_API_KEY
+    docs: https://ai.google.dev/gemini-api/docs/rate-limits
+    status: active
+    priority: 85
+    default_limits:
+      rpd: 200
+    header_limits:
+      requests: x-ratelimit-remaining-requests   # daily window
+      tokens: x-ratelimit-remaining-tokens        # per-minute window
+      retry_after: retry-after
+    models:
+      - id: gemini-2.5-flash-lite
+        groups: [small-fast]
+        scope: model
+        priority: 90
+        confidence: high
+        limits: { rpm: 30, rpd: 200, tpm: 250000 }
+      - id: gemini-2.5-flash
+        groups: [small-fast, vision]
+        scope: model
+        priority: 88
+        confidence: high
+        limits: { rpm: 10, rpd: 200, tpm: 160000 }
+      - id: gemini-2.5-pro
+        groups: [large-reasoning, long-context]
+        scope: model
+        priority: 86
+        confidence: high
+        limits: { rpm: 5, rpd: 100, tpm: 160000 }
+    # Retired 2026-07-06: gemini-2.0-flash (429 "quota exceeded" if you try it)
+
+  # --------------------------------------------------------------- OpenRouter
+  # One account-wide request cap shared by every :free model — that is what
+  # default_limits plus scope: account is for. The cap only applies to models
+  # with the :free suffix; paid models are billed instead.
+  - id: openrouter
+    display: OpenRouter (free models)
+    base_url: https://openrouter.ai/api/v1
+    style: openai
+    api_key_env: OPENROUTER_API_KEY
+    docs: https://openrouter.ai/docs/api-reference/limits
+    status: active
+    priority: 70
+    default_limits: { rpm: 20, rpd: 50 }
+    extra_headers:
+      x-title: openllmrouter
+      x-referer: http://localhost:8787
+    header_limits:
+      limit: x-ratelimit-limit
+      remaining: x-ratelimit-remaining
+      reset: x-ratelimit-reset
+      retry_after: retry-after
+    models:
+      # Verified against https://openrouter.ai/api/v1/models on 2026-12-20.
+      # This lineup churns constantly — that churn is the whole reason this file
+      # is a pull-request-able registry instead of hardcoded defaults.
+      - id: nvidia/nemotron-3-ultra-550b-a55b:free
+        groups: [large-reasoning, long-context]
+        scope: account
+        priority: 78
+        confidence: high
+        notes: 1M context
+      - id: z-ai/glm-5.3:free
+        groups: [large-reasoning, small-fast]
+        scope: account
+        priority: 76
+        confidence: high
+        notes: 1M context
+      - id: google/gemma-4-31b-it:free
+        groups: [large-reasoning, vision]
+        scope: account
+        priority: 74
+        confidence: high
+        notes: image, text and video input; 262K context
+      - id: nvidia/nemotron-3.5-super-vl:free
+        groups: [vision, long-context]
+        scope: account
+        priority: 72
+        confidence: high
+        notes: vision-language, 1M context
+      - id: scaledown/toolcall-fast:free
+        groups: [small-fast]
+        scope: account
+        priority: 70
+        confidence: medium
+        notes: tuned for tool-calling
+      - id: liquid/lfm-3-1.7b:free
+        groups: [small-fast]
+        scope: account
+        priority: 68
+        confidence: medium
+        notes: smallest and quickest here
+    # With $10 of lifetime credit the daily cap rises to 1000 requests/day:
+    # change default_limits.rpd above rather than adding models.
+    #
+    # Removed 2026-12-20: meta-llama/llama-3.3-70b-instruct:free,
+    # deepseek/deepseek-v3.2-0324:free and meta-llama/llama-3.2-3b-instruct:free
+    # are no longer in the :free lineup. They are listed here so a stale fork of
+    # this file can diff against a known-good change rather than guessing.
+
+  # ---------------------------------------------------------------- Cerebras
+  # Note the base_url: Cerebras appends /chat/completions to *this*, so the
+  # full endpoint is https://api.cerebras.ai/v1/chat/completions.
+  - id: cerebras
+    display: Cerebras Inference
+    base_url: https://api.cerebras.ai/v1
+    style: openai
+    api_key_env: CEREBRAS_API_KEY
+    docs: https://inference-docs.cerebras.ai/rate-limits
+    status: active
+    priority: 80
+    default_limits: { rpm: 60, tpm: 30000, tpd: 2000000 }
+    models:
+      - id: gpt-oss-120b
+        groups: [large-reasoning]
+        scope: account
+        priority: 84
+        confidence: medium
+      - id: qwen-3-32b
+        groups: [large-reasoning]
+        scope: account
+        priority: 82
+        confidence: medium
+      - id: llama-3.1b
+        groups: [small-fast]
+        scope: account
+        priority: 86
+        confidence: medium
+    # Requests-per-day is not published; the 2M tokens/day cap is the real
+    # ceiling. Free access requires a verified payment method since 2025-10.
+
+  # ----------------------------------------------------------------- Mistral
+  # In the registry because people ask for it, marked honestly so the router
+  # does not waste an attempt on it. Enable with ALLOW_UNVERIFIED_PROVIDERS=true
+  # if you have a plan you believe covers the API.
+  - id: mistral
+    display: Mistral
+    base_url: https://api.mistral.ai/v1
+    style: openai
+    api_key_env: MISTRAL_API_KEY
+    docs: https://docs.mistral.ai/getting-started/plans/
+    status: no-longer-free
+    priority: 40
+    models:
+      - id: open-mistral-nemo
+        groups: [small-fast]
+        scope: model
+        priority: 40
+        confidence: low
+        notes: >-
+          Test plans were deprecated 2025-09-15 and Experiment plans cover the
+          web app, not the API. Requests still return 401 without a paid plan.
+
+  # ----------------------------------------------------------- GitHub Models
+  - id: github
+    display: GitHub Models
+    base_url: https://models.github.ai/inference
+    style: openai
+    api_key_env: GITHUB_MODELS_TOKEN
+    docs: https://docs.github.com/en/models/clients/request
+    status: active
+    priority: 60
+    default_limits: { rpm: 10 }
+    models:
+      - id: openai/gpt-4o
+        groups: [large-reasoning]
+        scope: account
+        priority: 66
+        confidence: high
+      - id: moonshotai/kimi-k2
+        groups: [large-reasoning, long-context]
+        scope: account
+        priority: 64
+        confidence: medium
+        notes: 256K context on the free endpoint
+      - id: microsoft/phi-4
+        groups: [small-fast]
+        scope: account
+        priority: 62
+        confidence: medium
+    # No daily cap: rate is 20 requests/min bursts, sustained 10/min, 10
+    # parallel requests, 1800/hour. A fine-grained PAT needs the "Models: Read"
+    # permission; a classic token needs the `models` scope.

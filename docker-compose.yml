@@ -1,0 +1,43 @@
+# Run the router as a container. The image is built from the Dockerfile in this
+# repo; the SQLite file lives on a named volume so counters survive restarts,
+# which is the whole point of tracking quota.
+#
+#   cp .env.example .env    # fill in the keys you have
+#   docker compose up -d
+#   open http://localhost:8787
+services:
+  openllmrouter:
+    build: .
+    image: openllmrouter:latest
+    container_name: openllmrouter
+    restart: unless-stopped
+    ports:
+      # Host:container. Only 127.0.0.1 is published by default: this proxy
+      # spends YOUR free quota, so do not hand the port to your LAN unkeyed.
+      - "127.0.0.1:8787:8787"
+    environment:
+      # Read from .env. Unset keys are simply skipped by the proxy.
+      - GROQ_API_KEY
+      - GEMINI_API_KEY
+      - OPENROUTER_API_KEY
+      - CEREBRAS_API_KEY
+      - MISTRAL_API_KEY
+      - GITHUB_MODELS_TOKEN
+      - OPENLLMROUTER_KEY
+      - OPENLLMROUTER_HOST=0.0.0.0
+      - PORT=8787
+      - DB_PATH=/data/quotas.sqlite
+      - MAX_ATTEMPTS=6
+      - COOLDOWN_SECONDS=30
+      - BENCH_SECONDS=3600
+    volumes:
+      - quotas:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  quotas:

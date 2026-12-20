@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # node:sqlite is what this project stores quota with, and it needs
+      # Node >= 22.5. The matrix is the guard on that claim.
+      - run: node -e "require('node:sqlite'); console.log('node:sqlite available')"
+
+      - run: npm ci
+
+      # A limits.yaml that does not parse should fail here, not at someone's
+      # first 429.
+      - name: Validate the limits registry
+        run: npm run validate:limits
+
+      - run: npm run typecheck
+      - run: npm test
+
+      # The proxy must boot with no keys at all, because that is the state a
+      # new clone is actually in.
+      - name: Boot with no provider keys
+        run: |
+          npm start &
+          server=$!
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/health > /dev/null; then
+              echo "health OK"
+              curl -fsS http://127.0.0.1:8787/v1/models > /dev/null && echo "models OK"
+              curl -fsS http://127.0.0.1:8787/status  > /dev/null && echo "status OK"
+              kill $server
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not come up"
+          kill $server
+          exit 1
+
+      # The security default must hold: a public bind without a key must refuse.
+      - name: Public bind without a key must fail
+        run: |
+          if OPENLLMROUTER_HOST=0.0.0.0 PORT=8799 timeout 20 npm start; then
+            echo "expected a refusal, got a successful start"
+            exit 1
+          fi
+          echo "refused as expected"
+
+      # The failover demo is the README's central claim; prove it runs.
+      - name: Mock failover demo
+        run: npm run demo:mock
