@@ -148,7 +148,7 @@ providers:
     priority: 70
     default_limits: { rpm: 20, rpd: 50 }
     extra_headers:
-      x-title: openllmrouter
+      x-title: LLM Tier Router
       x-referer: http://localhost:8787
     header_limits:
       limit: x-ratelimit-limit

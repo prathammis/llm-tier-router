@@ -22,7 +22,7 @@ export function renderStatusPage(status: StatusPayload, port = 8787): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>openllmrouter — free-tier quota</title>
+<title>LLM Tier Router — free-tier quota</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --line: #262b36; --text: #e6e9ef;
@@ -61,7 +61,7 @@ export function renderStatusPage(status: StatusPayload, port = 8787): string {
 </head>
 <body>
 <header>
-  <h1>openllmrouter</h1>
+  <h1>LLM Tier Router</h1>
   <div class="sub">
     limits registry updated ${esc(status.limits_updated ?? "unknown")} ·
     snapshot ${esc(status.generated_at)} ·

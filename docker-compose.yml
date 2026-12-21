@@ -6,10 +6,10 @@
 #   docker compose up -d
 #   open http://localhost:8787
 services:
-  openllmrouter:
+  llm-tier-router:
     build: .
-    image: openllmrouter:latest
-    container_name: openllmrouter
+    image: llm-tier-router:latest
+    container_name: llm-tier-router
     restart: unless-stopped
     ports:
       # Host:container. Only 127.0.0.1 is published by default: this proxy

@@ -35,7 +35,7 @@ const present = registry
   .filter((p) => process.env[p.api_key_env] && process.env[p.api_key_env]!.trim() !== "")
   .map((p) => p.id);
 
-console.log(`openllmrouter live demo`);
+console.log(`LLM Tier Router live demo`);
 console.log(`keys present: ${present.length > 0 ? present.join(", ") : "NONE"}`);
 
 if (present.length === 0) {

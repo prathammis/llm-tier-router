@@ -384,7 +384,7 @@ if (isMain) {
     const ready = status.providers.filter((p) => p.keys_configured > 0);
     const skipped = status.providers.filter((p) => p.keys_configured === 0);
 
-    console.log(`openllmrouter listening on http://${host}:${PORT}`);
+    console.log(`LLM Tier Router listening on http://${host}:${PORT}`);
     console.log(`limits: ${LIMITS_PATH} (updated ${status.limits_updated ?? "unset"})`);
     console.log(`db:     ${DB_PATH}`);
     console.log(`groups: ${status.groups.map((g) => g.name).join(", ")}`);

@@ -1,5 +1,5 @@
 {
-  "name": "openllmrouter",
+  "name": "llm-tier-router",
   "version": "0.1.0",
   "description": "Self-hosted OpenAI-compatible proxy that pools free LLM tiers and fails over automatically.",
   "type": "module",

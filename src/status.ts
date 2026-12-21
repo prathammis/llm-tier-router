@@ -174,7 +174,7 @@ export function listModels(registry: Registry) {
     id: name,
     object: "model" as const,
     created: 0,
-    owned_by: "openllmrouter",
+    owned_by: "LLM Tier Router",
   }));
 
   return { object: "list", data: [...entries, ...aliases] };

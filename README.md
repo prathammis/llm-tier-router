@@ -1,4 +1,4 @@
-# openllmrouter
+# LLM Tier Router
 
 A self-hosted, OpenAI-compatible proxy that pools free LLM tiers and fails over
 automatically, so prototypes keep running when a free tier says *no*.

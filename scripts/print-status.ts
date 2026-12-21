@@ -32,7 +32,7 @@ const host = process.env.OPENLLMROUTER_HOST ?? "127.0.0.1";
 const port = Number(process.env.PORT ?? 8787);
 const bind = resolveBind(host, process.env.OPENLLMROUTER_KEY ?? "");
 
-console.log(`openllmrouter · limits updated ${status.limits_updated ?? "unset"}`);
+console.log(`LLM Tier Router · limits updated ${status.limits_updated ?? "unset"}`);
 console.log(`db ${dbPath}`);
 if (bind.ok && bind.exposed) {
   console.log(`note: this instance is configured to listen on ${host}:${port} behind a client key`);
