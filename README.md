@@ -117,7 +117,7 @@ const r = await client.chat.completions.create({
 Available model names (`GET /v1/models` lists all of them):
 
 - **group aliases** — `small-fast`, `large-reasoning`, `long-context`, `vision`
-- **`provider/model`** — `groq/llama-3.3-70b-versatile`, `google/gemini-2.5-flash`,
+- **`provider/model`** — `groq/llama-3.3-70b-versatile`, `google/gemini-decision-2`,
   `openrouter/z-ai/glm-5.3:free`, `cerebras/llama-3.1b`, `github/openai/gpt-4o`
 - **bare model id** — allowed when no two providers share it
 
@@ -179,8 +179,12 @@ A revoked key is benched on its own; the provider stays in play.
 it is documented but depends on your account's tier, and `low` when it is a guard
 value. `status: no-longer-free` means the router **skips that provider entirely**
 unless you set `ALLOW_UNVERIFIED_PROVIDERS=true` — Mistral is in the registry with
-that status because it asked for it and the honest answer is that its API is no
-longer on the free plan.
+that status because its API is no longer on the free plan.
+
+**An unknown cap is better than a fake one.** Where a provider does not publish
+a number (e.g. `google/gemini-2.5-flash-lite`), it is omitted rather than invented.
+A fake cap makes the router refuse requests that would actually have succeeded;
+an omitted cap lets the router send, read `Retry-After`, and cool down safely.
 
 Check the file:
 
@@ -192,21 +196,27 @@ npm run validate:limits
 limits.yaml is valid (version 1)
   updated:   2026-12-20
   providers: 6
-  models:    19 (18 with a published limit)
+  models:    18 (16 with a published limit)
   groups:    small-fast, large-reasoning, long-context, vision
   active          groq, google, openrouter, cerebras, github
   no-longer-free  mistral
 
 models with no limit (provider 429s will drive failover here):
+  - google/gemini-2.5-flash-lite
   - mistral/open-mistral-nemo
+
+WARNING: groups with a single provider (no failover possible):
+  - vision
 ```
 
-The validator also warns about **groups with a single provider**, because a group
-with one provider is not a group — it is a single point of failure with a nice
-name. It does not fire today, but it did mid-build: `vision` started with only
-Google in it, and adding OpenRouter's `google/gemma-4-31b-it:free` and
-`nvidia/nemotron-3.5-super-vl:free` is what cleared it. That is the check earning
-its keep.
+That warning is **currently true, and it is a real gap in this registry.** Every
+free vision model I could verify lives on OpenRouter, so a request for `vision`
+has no second provider to fall back to. Two OpenRouter models is not failover —
+they share one account cap and one point of failure. Fixing it means finding a
+free vision model on Groq, Cerebras or GitHub Models and adding it here.
+
+The check exists because a group with one provider is not a group, it is a single
+point of failure with a nice name.
 
 ## Quota model, briefly
 

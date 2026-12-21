@@ -58,6 +58,18 @@ export interface ProviderEntry {
   priority?: number;
   /** Account-wide limits inherited by models that do not state their own. */
   default_limits?: ModelLimits;
+  /**
+   * Whether all keys of this provider share one quota counter.
+   *
+   * Most providers: one API key = one account = its own quota, so two keys
+   * genuinely double the daily allowance (keys_share_quota absent/false).
+   *
+   * Google is the exception: free quota is applied *per project*, not per key,
+   * and several keys inside one project spend the same allowance. Sharing the
+   * counter there is deliberately conservative — it can under-use quota, but it
+   * never hammers past a real project cap, and "avoid being banned" is the point.
+   */
+  keys_share_quota?: boolean;
   header_limits?: HeaderLimits;
   /** Headers some providers want, e.g. OpenRouter's x-title / x-referer. */
   extra_headers?: Record<string, string>;

@@ -85,15 +85,37 @@ CREATE TABLE IF NOT EXISTS attempts (
   detail      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attempts_ts ON attempts (ts DESC);
+
+CREATE TABLE IF NOT EXISTS key_bench (
+  provider       TEXT NOT NULL,
+  key_index      INTEGER NOT NULL,
+  blocked_until  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (provider, key_index)
+);
 `;
 
 /**
- * Scope decides which model id the counter is filed under. Limits published
- * per model get their own row; account-wide limits use the "*" row so five
- * free models sharing one 50/day cap cannot each spend 50.
+ * Two orthogonal questions, and getting them apart is the whole point:
+ *
+ *   modelRow   - do this provider's MODELS share one cap?
+ *                `scope: account` collapses them to "*" so five free models
+ *                sharing one 50/day cap cannot each spend 50.
+ *   storageKey - do this provider's KEYS share one cap?
+ *                OpenRouter's 50/day is per account and each key is its own
+ *                account, so two keys genuinely double it: keys stay separate.
+ *                Google's free quota is applied per *project*, so several keys
+ *                in one project spend the same allowance: keys are shared.
+ *                The provider decides, via `keys_share_quota`.
+ *
+ * Auth failures are always tracked per key, because a revoked key is a key
+ * problem and must not bench the keys that still work.
  */
 function modelRow(model: ModelEntry): string {
   return (model.scope ?? "model") === "account" ? "*" : model.id;
+}
+
+function storageKey(provider: ProviderEntry, keyIndex: number): number {
+  return provider.keys_share_quota ? 0 : keyIndex;
 }
 
 export class QuotaBook {
@@ -128,9 +150,10 @@ export class QuotaBook {
     now = Date.now(),
   ): QuotaSnapshot {
     const modelId = modelRow(model);
+    const storedKey = storageKey(provider, keyIndex);
     const minuteWindow = Math.floor(now / MINUTE);
     const dayWindow = Math.floor(now / DAY);
-    const r = this.row(provider.id, keyIndex, modelId);
+    const r = this.row(provider.id, storedKey, modelId);
 
     if (!r || Number(r.window_day) !== dayWindow) {
       // The daily window rolled over, or this is the first sight of the triple.
@@ -147,7 +170,7 @@ export class QuotaBook {
                    blocked_until = 0, consecutive_errors = 0
              WHERE provider = ? AND key_index = ? AND model = ?`,
           )
-          .run(minuteWindow, dayWindow, provider.id, keyIndex, modelId);
+          .run(minuteWindow, dayWindow, provider.id, storedKey, modelId);
       } else {
         this.db
           .prepare(
@@ -156,7 +179,7 @@ export class QuotaBook {
                 blocked_until, consecutive_errors)
              VALUES (?, ?, ?, ?, ?, 0, 0)`,
           )
-          .run(provider.id, keyIndex, modelId, minuteWindow, dayWindow);
+          .run(provider.id, storedKey, modelId, minuteWindow, dayWindow);
       }
     } else if (Number(r.window_minute) !== minuteWindow) {
       // Only the minute rolled over: keep the daily counters, drop the minute's.
@@ -166,10 +189,10 @@ export class QuotaBook {
              SET window_minute = ?, local_minute = 0, local_tokens_minute = 0
            WHERE provider = ? AND key_index = ? AND model = ?`,
         )
-        .run(minuteWindow, provider.id, keyIndex, modelId);
+        .run(minuteWindow, provider.id, storedKey, modelId);
     }
 
-    const fresh = this.row(provider.id, keyIndex, modelId)!;
+    const fresh = this.row(provider.id, storedKey, modelId)!;
     return {
       usedMinute: Number(fresh.local_minute),
       usedDay: Number(fresh.local_day),
@@ -194,6 +217,13 @@ export class QuotaBook {
     keyIndex: number,
     now = Date.now(),
   ): BudgetCheck {
+    // A key benched for bad credentials is skipped regardless of how much quota
+    // is left, and independently of the other keys.
+    const bench = this.keyBlockedUntil(provider.id, keyIndex);
+    if (bench > now) {
+      return { ok: false, reason: "cooldown", retryAfterMs: bench - now };
+    }
+
     const snap = this.snapshot(provider, model, keyIndex, now);
 
     if (snap.blockedUntil > now) {
@@ -240,6 +270,7 @@ export class QuotaBook {
     now = Date.now(),
   ): void {
     const modelId = modelRow(model);
+    const storedKey = storageKey(provider, keyIndex);
     this.snapshot(provider, model, keyIndex, now);
     this.db
       .prepare(
@@ -251,7 +282,7 @@ export class QuotaBook {
                last_seen_at = ?
          WHERE provider = ? AND key_index = ? AND model = ?`,
       )
-      .run(estimatedTokens, estimatedTokens, now, provider.id, keyIndex, modelId);
+      .run(estimatedTokens, estimatedTokens, now, provider.id, storedKey, modelId);
   }
 
   /** Fold a provider's rate-limit headers into the book for this key. */
@@ -268,6 +299,7 @@ export class QuotaBook {
   ): void {
     if (parsed.remainingRequests === undefined && parsed.remainingTokens === undefined) return;
     const modelId = modelRow(model);
+    const storedKey = storageKey(provider, keyIndex);
     // Ensure the row exists before updating it: a provider can hand us headers
     // the very first time we ever see this (provider, key, model), and an UPDATE
     // against a missing row is a silent no-op.
@@ -287,7 +319,7 @@ export class QuotaBook {
         parsed.resetRequestsAt ?? null,
         parsed.resetTokensAt ?? null,
         provider.id,
-        keyIndex,
+        storedKey,
         modelId,
       );
   }
@@ -300,6 +332,7 @@ export class QuotaBook {
     now = Date.now(),
   ): void {
     const modelId = modelRow(model);
+    const storedKey = storageKey(provider, keyIndex);
     this.snapshot(provider, model, keyIndex, now);
     this.db
       .prepare(
@@ -307,16 +340,23 @@ export class QuotaBook {
            SET consecutive_errors = 0, blocked_until = 0, last_status = ?, last_seen_at = ?
          WHERE provider = ? AND key_index = ? AND model = ?`,
       )
-      .run(status, now, provider.id, keyIndex, modelId);
+      .run(status, now, provider.id, storedKey, modelId);
   }
 
   /**
-   * Cool this key down.
+   * Record a failed attempt.
    *
-   * A 429 is a normal free-tier signal: block for exactly as long as the
-   * provider's Retry-After asked, and only this key. Hard failures (5xx, a dead
-   * key, a removed model) escalate to benching after three in a row, which is
-   * how a dead free tier stops eating attempts all day.
+   * Which counter gets written matters, and the two kinds differ:
+   *
+   *   429 / quota    - the provider is throttling. Block for exactly as long as
+   *                    Retry-After asked. If the provider's quota is shared
+   *                    across keys (Google, per project) the shared row is
+   *                    blocked, because every key would hit the same wall.
+   *   5xx, timeout   - escalate to benching after three in a row, so a dead free
+   *                    tier stops eating attempts all day.
+   *   401 / 403      - a *key* problem, never a quota problem. Bench that key
+   *                    alone in key_bench. Writing it to a shared row would bench
+   *                    working keys because one credential died.
    */
   recordFailure(
     provider: ProviderEntry,
@@ -332,6 +372,21 @@ export class QuotaBook {
     now = Date.now(),
   ): void {
     const modelId = modelRow(model);
+    const storedKey = storageKey(provider, keyIndex);
+
+    if (opts.kind === "auth_failed") {
+      this.benchKey(provider.id, keyIndex, now + opts.benchMs);
+      this.snapshot(provider, model, keyIndex, now);
+      this.db
+        .prepare(
+          `UPDATE quota
+             SET consecutive_errors = consecutive_errors + 1, last_status = ?, last_seen_at = ?
+           WHERE provider = ? AND key_index = ? AND model = ?`,
+        )
+        .run(opts.status, now, provider.id, storedKey, modelId);
+      return;
+    }
+
     const snap = this.snapshot(provider, model, keyIndex, now);
     const nextErrors = snap.consecutiveErrors + 1;
 
@@ -350,7 +405,26 @@ export class QuotaBook {
            SET consecutive_errors = ?, blocked_until = ?, last_status = ?, last_seen_at = ?
          WHERE provider = ? AND key_index = ? AND model = ?`,
       )
-      .run(nextErrors, now + block, opts.status, now, provider.id, keyIndex, modelId);
+      .run(nextErrors, now + block, opts.status, now, provider.id, storedKey, modelId);
+  }
+
+  /** Epoch ms until which this specific key is benched for bad credentials. */
+  keyBlockedUntil(providerId: string, keyIndex: number): number {
+    const r = this.db
+      .prepare("SELECT blocked_until FROM key_bench WHERE provider = ? AND key_index = ?")
+      .get(providerId, keyIndex) as { blocked_until?: number } | undefined;
+    return r ? Number(r.blocked_until) : 0;
+  }
+
+  benchKey(providerId: string, keyIndex: number, until: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO key_bench (provider, key_index, blocked_until)
+         VALUES (?, ?, ?)
+         ON CONFLICT (provider, key_index)
+         DO UPDATE SET blocked_until = MAX(blocked_until, excluded.blocked_until)`,
+      )
+      .run(providerId, keyIndex, until);
   }
 
   logAttempt(

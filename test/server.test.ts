@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { createApp, type App } from "../src/server.ts";
 import { createMockUpstream } from "../src/mock-upstream.ts";
+import type { ModelLimits } from "../src/types.ts";
 import { installFakeKeys } from "./helpers.ts";
 
 let server: Server;
@@ -129,30 +130,36 @@ describe("POST /v1/chat/completions", () => {
     expect(res.status).toBe(503);
   });
 
-  it("stops sending once a key's per-minute budget is spent, and says so", async () => {
-    // google's gemini-2.5-flash-lite allows 30/min; drive it to the ceiling.
+  it("stops sending once a provider is cooling down, and says so", async () => {
+    // gemini-2.5-flash-lite has no published rpm cap, so this exercises the
+    // other path: a real 429 records a cooldown, and the next request is
+    // refused locally instead of re-spending quota to rediscover the same "no".
     mock.programme({ host: "generativelanguage.googleapis.com" }, { status: 429, errorBody: "rate limit" }, 40);
+    // Everything else 429s too, so the request cannot escape to another provider
+    // and the second call's refusal is unambiguously ours.
     mock.programme({}, { status: 429, errorBody: "rate limit" }, 40);
 
-    const { res, json } = await post("/v1/chat/completions", {
+    const first = await post("/v1/chat/completions", {
       model: "google/gemini-2.5-flash-lite",
       messages: [{ role: "user", content: "ping" }],
     });
+    expect(first.res.status).toBe(429);
+    const sentAfterwards = mock.calls.length;
+    expect(sentAfterwards).toBeGreaterThan(0);
 
-    expect(res.status).toBe(429);
-    const body = json as { error: { attempts: { kind: string }[] } };
-    // A later request should now be refused by the local budget, not the provider.
     const second = await post("/v1/chat/completions", {
       model: "google/gemini-2.5-flash-lite",
       messages: [{ role: "user", content: "ping" }],
     });
-    const callsBefore = mock.calls.length;
+
     expect(second.res.status).toBe(429);
-    expect(mock.calls.length).toBe(callsBefore);
+    // Nothing left the process: the refusal happened against our own counters.
+    expect(mock.calls.length).toBe(sentAfterwards);
+
     const attempts = (second.json as { error: { attempts: { kind: string; detail: string }[] } })
       .error.attempts;
     expect(attempts.some((a) => a.kind === "local_budget")).toBe(true);
-    expect(body).toBeTruthy();
+    expect(attempts.some((a) => a.detail?.includes("cooldown"))).toBe(true);
   });
 
   it("rejects a malformed request before spending any quota", async () => {
@@ -279,16 +286,23 @@ describe("status endpoints", () => {
       providers: {
         id: string;
         keys_configured: number;
-        models: { modelId: string; usedMinute: number; limits: { rpm?: number } }[];
+        models: { modelId: string; usedMinute: number; limits: ModelLimits }[];
       }[];
     };
 
     expect(status.groups.map((g) => g.name)).toContain("small-fast");
     const google = status.providers.find((p) => p.id === "google")!;
     expect(google.keys_configured).toBe(1);
+
     const lite = google.models.find((m) => m.modelId === "gemini-2.5-flash-lite")!;
     expect(lite.usedMinute).toBe(1);
-    expect(lite.limits.rpm).toBe(30);
+    // No invented ceiling: this model has no published free-tier limit, so the
+    // status page must report none rather than a number we made up.
+    expect(lite.limits.rpm).toBeUndefined();
+
+    const decision = google.models.find((m) => m.modelId === "gemini-decision-2")!;
+    expect(decision.limits.rpm).toBe(200);
+    expect(decision.limits.rpd).toBe(10_000);
   });
 
   it("serves the HTML status page", async () => {

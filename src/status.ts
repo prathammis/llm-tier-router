@@ -35,14 +35,17 @@ export function buildStatus(
       const limits: ModelLimits = effectiveLimits(provider, model);
       const keyCount = Math.max(keys.length, 1);
 
-      // Aggregate every key of this provider: what all of them spent, and the
-      // soonest any of them opens up again. One key left working is enough to
-      // keep answering, so that is what "available" means.
+      // Which counter rows actually exist for this provider. When the provider
+      // shares one quota across keys (Google: per project) every key reads the
+      // same row, so summing per key would report the same spend N times.
+      const sharedQuota = provider.keys_share_quota === true;
+      const rows = sharedQuota ? [0] : Array.from({ length: keyCount }, (_, i) => i);
+
       let usedMinute = 0;
       let usedDay = 0;
       let usedTokensMinute = 0;
       let usedTokensDay = 0;
-      // null until at least one key has actually reported a header value.
+      // null until at least one row has actually reported a header value.
       let remainingRequests: number | null = null;
       let remainingTokens: number | null = null;
       let earliestReset: number | null = null;
@@ -50,10 +53,9 @@ export function buildStatus(
       let consecutiveErrors = 0;
       let lastStatus: number | null = null;
       let lastSeenAt: number | null = null;
-      let anyKeyFree = false;
 
-      for (let k = 0; k < keyCount; k++) {
-        const snap = quota.snapshot(provider, model, k, now);
+      for (const storedKey of rows) {
+        const snap = quota.snapshot(provider, model, storedKey, now);
         usedMinute += snap.usedMinute;
         usedDay += snap.usedDay;
         usedTokensMinute += snap.usedTokensMinute;
@@ -64,16 +66,29 @@ export function buildStatus(
         remainingRequests = addNullable(remainingRequests, snap.remainingRequests);
         remainingTokens = addNullable(remainingTokens, snap.remainingTokens);
         if (snap.resetRequestsAt !== null) {
-          earliestReset = earliestReset === null ? snap.resetRequestsAt : Math.min(earliestReset, snap.resetRequestsAt);
+          earliestReset =
+            earliestReset === null ? snap.resetRequestsAt : Math.min(earliestReset, snap.resetRequestsAt);
         }
         if (snap.lastStatus !== null) lastStatus = snap.lastStatus;
         if (snap.lastSeenAt !== null) lastSeenAt = snap.lastSeenAt;
-        if (quota.check(provider, model, limits, k, now).ok) anyKeyFree = true;
+      }
+
+      // Availability is judged per real key, because a key benched for bad
+      // credentials is benched alone even when the quota row is shared. One key
+      // still able to answer is enough to keep serving.
+      let anyKeyFree = false;
+      for (let k = 0; k < keyCount; k++) {
+        if (quota.check(provider, model, limits, k, now).ok) {
+          anyKeyFree = true;
+          break;
+        }
       }
 
       // No provider tells us everything; derive the rest from our own counts.
       if (remainingRequests === null && limits.rpm !== undefined) {
-        remainingRequests = Math.max(0, limits.rpm * keyCount - usedMinute);
+        // A shared cap is one cap, no matter how many keys reach it.
+        const cap = sharedQuota ? limits.rpm : limits.rpm * keyCount;
+        remainingRequests = Math.max(0, cap - usedMinute);
       }
 
       let unavailableReason: string | null = null;

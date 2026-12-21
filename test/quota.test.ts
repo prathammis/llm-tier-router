@@ -2,13 +2,33 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DAY, estimateTokens, QuotaBook } from "../src/quota.ts";
 import { effectiveLimits } from "../src/router.ts";
 import { Registry } from "../src/limits.ts";
+import type { ModelEntry, ProviderEntry } from "../src/types.ts";
 import { LIMITS_PATH } from "./helpers.ts";
 
 const registry = Registry.load(LIMITS_PATH);
 const groq = registry.provider("groq")!;
 const groqModel = groq.models.find((m) => m.id === "gpt-oss-20b")!;
-const google = registry.provider("google")!;
-const geminiFlash = google.models.find((m) => m.id === "gemini-2.5-flash")!;
+
+/**
+ * A synthetic provider for the per-model-scope and per-key-scope cases.
+ *
+ * The seeded registry uses `scope: account` everywhere, because that is what
+ * free tiers actually publish — so the per-model path must be tested against a
+ * fixture rather than pretending the seed data exercises it.
+ */
+const fixture = (overrides: Partial<ProviderEntry>): ProviderEntry => ({
+  id: "fixture",
+  display: "Fixture",
+  base_url: "https://fixture.example/v1",
+  style: "openai",
+  api_key_env: "FIXTURE_API_KEY",
+  models: [],
+  ...overrides,
+});
+
+const perModelProvider = fixture({ id: "permodel" });
+const perModelA: ModelEntry = { id: "model-a", groups: ["small-fast"], scope: "model" };
+const perModelB: ModelEntry = { id: "model-b", groups: ["small-fast"], scope: "model" };
 
 let q: QuotaBook;
 beforeEach(() => {
@@ -71,13 +91,43 @@ describe("QuotaBook counters", () => {
   });
 
   it("keeps separate counters for models marked scope: model", () => {
-    const flash = google.models.find((m) => m.id === "gemini-2.5-flash")!;
-    const lite = google.models.find((m) => m.id === "gemini-2.5-flash-lite")!;
-    expect(flash.scope).toBe("model");
+    // Every seeded provider uses scope: account, because that is what free
+    // tiers actually publish. The per-model path is tested against a fixture so
+    // the claim is real rather than vacuous.
+    expect(perModelA.scope).toBe("model");
 
     const now = Date.now();
-    q.recordRequest(google, flash, 0, 10, now);
-    expect(q.snapshot(google, lite, 0, now).usedMinute).toBe(0);
+    q.recordRequest(perModelProvider, perModelA, 0, 10, now);
+    expect(q.snapshot(perModelProvider, perModelA, 0, now).usedMinute).toBe(1);
+    expect(q.snapshot(perModelProvider, perModelB, 0, now).usedMinute).toBe(0);
+  });
+
+  it("shares one counter across keys when keys_share_quota is set", () => {
+    // Google: free quota is applied per project, not per API key. A second key
+    // into the same project cannot double the allowance, so both keys must see
+    // the same spend. Without this the proxy would hammer past a real project
+    // cap using keys it wrongly believes are independent.
+    const shared = fixture({ id: "shared", keys_share_quota: true });
+
+    const now = Date.now();
+    q.recordRequest(shared, perModelA, 0, 10, now);
+    q.recordRequest(shared, perModelA, 1, 10, now);
+
+    expect(q.snapshot(shared, perModelA, 0, now).usedMinute).toBe(2);
+    expect(q.snapshot(shared, perModelA, 1, now).usedMinute).toBe(2);
+  });
+
+  it("keeps quota separate per key when keys_share_quota is absent", () => {
+    // OpenRouter: the 50/day cap is per account and each key is its own
+    // account, so two keys genuinely double the allowance.
+    const separate = fixture({ id: "separate" });
+
+    const now = Date.now();
+    q.recordRequest(separate, perModelA, 0, 10, now);
+    q.recordRequest(separate, perModelA, 1, 10, now);
+
+    expect(q.snapshot(separate, perModelA, 0, now).usedMinute).toBe(1);
+    expect(q.snapshot(separate, perModelA, 1, now).usedMinute).toBe(1);
   });
 
   it("resets the minute window but keeps the day window", () => {
@@ -122,12 +172,24 @@ describe("rate-limit headers override our own counting", () => {
     expect(check.retryAfterMs).toBeGreaterThan(3_000_000);
   });
 
-  it("trusts the provider's remaining count over our lower local count", () => {
+  it("trusts the provider's remaining count over our own lower count", () => {
+    // We spent one request and the provider says the allowance is empty.
+    // The header wins: refusing here is the difference between a prototype that
+    // keeps running and an account that gets throttled harder.
     const now = Date.now();
-    q.recordRequest(groq, groqModel, 0, 10, now);
-    q.applyHeaders(groq, geminiFlash, 0, { remainingRequests: 3, remainingTokens: 100_000 });
-    const snap = q.snapshot(groq, geminiFlash, 0, now);
-    expect(snap.remainingRequests).toBe(3);
+    q.recordRequest(perModelProvider, perModelA, 0, 10, now);
+    q.applyHeaders(perModelProvider, perModelA, 0, {
+      remainingRequests: 0,
+      remainingTokens: 100_000,
+      resetRequestsAt: now + 3_600_000,
+    });
+
+    expect(q.snapshot(perModelProvider, perModelA, 0, now).usedMinute).toBe(1);
+    expect(q.snapshot(perModelProvider, perModelA, 0, now).remainingRequests).toBe(0);
+
+    const check = q.check(perModelProvider, perModelA, {}, 0, now);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("day");
   });
 
   it("splits the two reset windows", () => {
@@ -195,7 +257,7 @@ describe("cooldowns and benching", () => {
 describe("attempt log", () => {
   it("records attempts newest first", () => {
     q.logAttempt("groq", "gpt-oss-20b", 0, 429, "rate_limited", 120, "first");
-    q.logAttempt("google", "gemini-2.5-flash", 0, 200, "ok", 300);
+    q.logAttempt("google", "gemini-decision-2", 0, 200, "ok", 300);
 
     const rows = q.recentAttempts(10);
     expect(rows).toHaveLength(2);

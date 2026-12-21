@@ -92,11 +92,14 @@ providers:
     base_url: https://generativelanguage.googleapis.com/v1beta/openai
     style: openai
     api_key_env: GEMINI_API_KEY
-    docs: https://ai.google.dev/gemini-api/docs/rate-limits
+    docs: https://aistudio.google.com/docs/rate-limits
     status: active
     priority: 85
-    default_limits:
-      rpd: 200
+    # Google's free quotas are per PROJECT, not per API key, so a second key
+    # into the same project does not double anything. Sharing one counter here
+    # is deliberately conservative: it can under-use quota, it cannot hammer
+    # past a real project cap.
+    keys_share_quota: true
     header_limits:
       requests: x-ratelimit-remaining-requests   # daily window
       tokens: x-ratelimit-remaining-tokens        # per-minute window
@@ -104,23 +107,32 @@ providers:
     models:
       - id: gemini-2.5-flash-lite
         groups: [small-fast]
-        scope: model
+        scope: account
         priority: 90
-        confidence: high
-        limits: { rpm: 30, rpd: 200, tpm: 250000 }
-      - id: gemini-2.5-flash
-        groups: [small-fast, vision]
-        scope: model
+        confidence: medium
+        # No limits stated, on purpose. This model is listed "not deprecated" on
+        # https://aistudio.google.com/docs/deprecations, but the free-tier table
+        # at https://aistudio.google.com/docs/rate-limits showed no row for it
+        # when this file was last checked. Unknown caps are recorded as unknown.
+        notes: >-
+          Limits not published in the free-tier table we could load, so none are
+          claimed. Check your own AI Studio dashboard and PR the numbers; the
+          proxy will read Retry-After and cool down in the meantime.
+      - id: gemini-decision-2
+        groups: [large-reasoning, long-context]
+        scope: account
         priority: 88
         confidence: high
-        limits: { rpm: 10, rpd: 200, tpm: 160000 }
-      - id: gemini-2.5-pro
-        groups: [large-reasoning, long-context]
-        scope: model
-        priority: 86
-        confidence: high
-        limits: { rpm: 5, rpd: 100, tpm: 160000 }
-    # Retired 2026-07-06: gemini-2.0-flash (429 "quota exceeded" if you try it)
+        limits: { rpm: 200, tpm: 50000, rpd: 10000 }
+        notes: >-
+          Verified free-tier row on 2026-12-20: 200 RPM / 50,000 TPM / 10,000 RPD.
+          A decision/agentic model rather than a general chat model — confirm it
+          answers the way your client expects before relying on it.
+    # Removed 2026-12-20 (docs: https://aistudio.google.com/docs/deprecations):
+    #   gemini-2.5-flash   closure 2026-12-01
+    #   gemini-2.5-pro     closure 2026-12-01
+    #   gemini-2.0-flash   closure 2026-06-01
+    # Dead IDs. If a fork of this file still lists them, that is the bug.
 
   # --------------------------------------------------------------- OpenRouter
   # One account-wide request cap shared by every :free model — that is what

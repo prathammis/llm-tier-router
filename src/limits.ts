@@ -213,6 +213,7 @@ export function validateLimits(input: unknown): LimitsFile {
         return extra ? { extra_headers: extra } : {};
       })()),
       default_limits: parseLimits(p.default_limits, `${label}.default_limits`),
+      ...(p.keys_share_quota === true ? { keys_share_quota: true } : {}),
       models,
     };
   });
